@@ -74,7 +74,7 @@
     </script>
 
     <script>
-      // 4. TEXT REPLACEMENT (REVERTED VERTICAL SHIFT FIX)
+      // 4. TEXT REPLACEMENT (WITH SMART REPOSITIONING)
       async function replaceTextLayer(layerName, newValue) {
         const LN = JSON.stringify(String(layerName));
         const TXT = JSON.stringify(String(newValue));
@@ -104,25 +104,43 @@
              var ti = layer.textItem;
              var savedStyle = ti.totalTextStyle;
 
-             // REMOVED: The code that converted Point Text to Paragraph Text
-             // This stops the text from jumping down.
+             // --- STEP 1: CAPTURE OLD POSITION ---
+             // We save exactly where the text *visually* starts (Left Edge)
+             var oldBounds = layer.bounds;
+             var oldLeft = oldBounds[0].value; 
+             var oldTop  = oldBounds[1].value;
 
-             // UPDATE CONTENT
+             // --- STEP 2: UPDATE CONTENT ---
              if(${TXT} != ti.contents || ${TXT} != '') {
                 ti.contents = ${TXT};
              }
 
-             // RESTORE STYLE
+             // --- STEP 3: RESTORE STYLE ---
              try {
                 if (savedStyle != null) ti.totalTextStyle = savedStyle;
              } catch(e) { }
 
-             // FORCE LEFT ALIGNMENT
-             // 0 = Left, 1 = Center, 2 = Right
+             // --- STEP 4: FORCE LEFT ALIGNMENT ---
              try { 
-                 ti.justification = 0; 
+                 ti.justification = 0; // Left Justified
              } catch(e) {
                  try { ti.justification = Justification.LEFT; } catch(err) {}
+             }
+
+             // --- STEP 5: SMART REPOSITIONING ---
+             // Now we check where the new text landed. 
+             // If it shifted away from the icon, we move it back.
+             var newBounds = layer.bounds;
+             var newLeft = newBounds[0].value;
+             var newTop = newBounds[1].value;
+
+             var shiftX = oldLeft - newLeft;
+             var shiftY = oldTop - newTop; 
+
+             // Only move if there is a real difference (> 1 pixel)
+             if (Math.abs(shiftX) > 1 || Math.abs(shiftY) > 1) {
+                 layer.translate(shiftX, shiftY);
+                 app.echoToOE("DEBUG: REPOSITIONED X=" + shiftX + " Y=" + shiftY);
              }
 
              app.echoToOE("TEXT_OK");
