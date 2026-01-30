@@ -1,0 +1,341 @@
+<!doctype html>
+<html>
+  <head>
+    <meta charset="utf-8" />
+    <title>Photopea Live Messaging Loader</title>
+    <style>
+      html, body { margin: 0; height: 100%; }
+      iframe { width: 100%; height: 100%; border: 0; }
+    </style>
+  </head>
+  <body>
+    <iframe id="pp" src="https://www.photopea.com"></iframe>
+
+    <script>
+      const ppFrame = document.getElementById("pp");
+      const pp = ppFrame.contentWindow;
+      const PP_ORIGIN = "https://www.photopea.com";
+
+      // 1. MESSAGING SYSTEM
+      function sendAndCollect(msg) {
+        return new Promise((resolve, reject) => {
+          const out = [];
+          const onMsg = (e) => {
+            if (e.origin !== PP_ORIGIN) return; 
+            out.push(e.data);
+            if (e.data === "done") {
+              window.removeEventListener("message", onMsg);
+              resolve(out);
+            }
+          };
+          window.addEventListener("message", onMsg);
+          pp.postMessage(msg, "*");
+          setTimeout(() => {
+            window.removeEventListener("message", onMsg);
+            resolve(out); 
+          }, 60000);
+        });
+      }
+
+      // 2. HANDSHAKE
+      async function ppReady() {
+        const token = "PP_READY_" + Math.random().toString(16).slice(2);
+        const res = await sendAndCollect(`app.echoToOE("${token}");`);
+        if (!res.includes(token)) {
+          const res2 = await sendAndCollect(`app.echoToOE("${token}");`);
+          if (!res2.includes(token)) throw new Error("Photopea not ready");
+        }
+        return true;
+      }
+
+      function b64ToArrayBuffer(b64) {
+        const bin = atob(b64);
+        const len = bin.length;
+        const bytes = new Uint8Array(len);
+        for (let i = 0; i < len; i++) bytes[i] = bin.charCodeAt(i);
+        return bytes.buffer;
+      }
+
+      // 3. OPEN PSD
+      async function openPSDBase64(psdB64) {
+        const buf = b64ToArrayBuffer(psdB64);
+        await sendAndCollect(buf);
+        const token = "OPENED_" + Math.random().toString(16).slice(2);
+        const res = await sendAndCollect(
+          `app.echoToOE("${token}:" + app.activeDocument.width + "x" + app.activeDocument.height);`
+        );
+        const hit = res.find((x) => typeof x === "string" && x.startsWith(token + ":"));
+        if (!hit) throw new Error("PSD not opened");
+        return hit; 
+      }
+
+      window.ppReady = ppReady;
+      window.openPSDBase64 = openPSDBase64;
+    </script>
+
+    <script>
+      // 4. TEXT REPLACEMENT (REVERTED VERTICAL SHIFT FIX)
+      async function replaceTextLayer(layerName, newValue) {
+        const LN = JSON.stringify(String(layerName));
+        const TXT = JSON.stringify(String(newValue));
+
+        const script = `
+        (function () {
+          try {
+             function findLayer(layers, name){
+                for (var i=0; i<layers.length; i++){
+                   var l = layers[i];
+                   if (!l) continue;
+                   if (l.name === name) return l;
+                   if (l.typename === "LayerSet"){
+                      var r = findLayer(l.layers, name);
+                      if (r) return r;
+                   }
+                }
+                return null;
+             }
+             
+             var d = app.activeDocument;
+             if (!d) { app.echoToOE("ERR:TEXT_NO_DOC"); return; }
+             var layer = findLayer(d.layers, ${LN});
+             if (!layer) { app.echoToOE("ERR:LAYER_NOT_FOUND"); return; }
+             if (!layer.textItem) { app.echoToOE("ERR:NOT_TEXT_LAYER"); return; }
+
+             var ti = layer.textItem;
+             var savedStyle = ti.totalTextStyle;
+
+             // REMOVED: The code that converted Point Text to Paragraph Text
+             // This stops the text from jumping down.
+
+             // UPDATE CONTENT
+             if(${TXT} != ti.contents || ${TXT} != '') {
+                ti.contents = ${TXT};
+             }
+
+             // RESTORE STYLE
+             try {
+                if (savedStyle != null) ti.totalTextStyle = savedStyle;
+             } catch(e) { }
+
+             // FORCE LEFT ALIGNMENT
+             // 0 = Left, 1 = Center, 2 = Right
+             try { 
+                 ti.justification = 0; 
+             } catch(e) {
+                 try { ti.justification = Justification.LEFT; } catch(err) {}
+             }
+
+             app.echoToOE("TEXT_OK");
+          } catch (e) {
+             app.echoToOE("ERR_CRASH:" + e.toString());
+          } finally {
+             app.echoToOE("done");
+          }
+        })();
+        `;
+        return await sendAndCollect(script);
+      }
+      window.replaceTextLayer = replaceTextLayer;
+    </script>
+
+    <script>
+      function arrayBufferToBase64(buf) {
+        const bytes = new Uint8Array(buf);
+        let binary = "";
+        const chunk = 0x8000;
+        for (let i = 0; i < bytes.length; i += chunk) {
+          binary += String.fromCharCode.apply(null, bytes.subarray(i, i + chunk));
+        }
+        return btoa(binary);
+      }
+
+      // 5. EXPORT PNG
+      async function exportPNG() {
+        const script = `
+          (function(){
+            if (!app.activeDocument) throw new Error("No active document");
+            app.activeDocument.saveToOE("png");
+          })();
+        `;
+        return new Promise((resolve, reject) => {
+          const onMsg = (e) => {
+            if (e.origin !== "https://www.photopea.com") return;
+            if (e.data instanceof ArrayBuffer) {
+              window.removeEventListener("message", onMsg);
+              const b64 = arrayBufferToBase64(e.data);
+              resolve(b64);
+            }
+          };
+          window.addEventListener("message", onMsg);
+          pp.postMessage(script, "*");
+          setTimeout(() => {
+            window.removeEventListener("message", onMsg);
+            reject(new Error("PNG export timed out"));
+          }, 60000);
+        });
+      }
+      window.exportPNG = exportPNG;
+    </script>
+
+    <script>
+      // 6. IMAGE REPLACEMENT
+      async function replaceImageLayerExact(layerName, imageSource) {
+        const token = "__PP_NEW_" + Math.random().toString(16).slice(2) + "__";
+        
+        let dataUrl;
+        if (imageSource.startsWith("http") || imageSource.startsWith("data:")) {
+            dataUrl = imageSource;
+        } else {
+            dataUrl = "data:image/png;base64," + imageSource;
+        }
+
+        const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+        // Step 1: Delete old layer
+        const out1 = await sendAndCollect(`
+        (function(){
+          function findLayer(layers, name){
+            for (var i=0;i<layers.length;i++){
+              var l=layers[i];
+              if (!l) continue;
+              if (l.name === name) return l;
+              if (l.typename === "LayerSet"){
+                var r = findLayer(l.layers, name);
+                if (r) return r;
+              }
+            }
+            return null;
+          }
+          var doc = app.activeDocument;
+          if (!doc) { app.echoToOE("ERR:NO_DOC"); app.echoToOE("done"); return; }
+
+          var old = findLayer(doc.layers, ${JSON.stringify(layerName)});
+          if (!old) { app.echoToOE("ERR:NOT_FOUND"); app.echoToOE("done"); return; }
+
+          var b = old.bounds; 
+          var L=b[0].value, T=b[1].value, R=b[2].value, B=b[3].value;
+          var w=R-L, h=B-T;
+
+          try { old.remove(); } catch(e){ app.echoToOE("ERR:DELETE_FAILED"); app.echoToOE("done"); return; }
+
+          app.echoToOE("__OLD__" + [L,T,w,h].join(","));
+          app.echoToOE("done");
+        })();
+      `);
+
+        const boundsMsg = out1.find((x) => typeof x === "string" && x.startsWith("__OLD__"));
+        if (!boundsMsg) return "LAYER_NOT_FOUND"; 
+
+        const [L, T, w, h] = boundsMsg.replace("__OLD__", "").split(",").map(Number);
+
+        // Step 2: Insert new image
+        await sendAndCollect(`
+        (function(){
+          app.open(${JSON.stringify(dataUrl)}, null, true);
+          app.echoToOE("PLACED");
+          app.echoToOE("done"); 
+        })();
+      `);
+
+        // Step 3: Wait for load & rename
+        let renamed = false;
+        const deadline = Date.now() + 60000;
+        while (Date.now() < deadline) {
+          const out = await sendAndCollect(`
+          (function(){
+            var doc = app.activeDocument;
+            var a = doc.activeLayer;
+            if (a && a.bounds) {
+              var b = a.bounds;
+              if ((b[2].value - b[0].value) > 0) {
+                a.name = ${JSON.stringify(token)};
+                app.echoToOE("WAIT:RENAMED");
+                app.echoToOE("done");
+                return;
+              }
+            }
+            app.echoToOE("WAIT:NOT_READY");
+            app.echoToOE("done");
+          })();
+        `);
+          if (out.includes("WAIT:RENAMED")) { renamed = true; break; }
+          await sleep(150);
+        }
+        
+        if (!renamed) return "TIMEOUT_LOADING_IMAGE";
+
+        // Step 4: Resize & Position
+        await sendAndCollect(`
+        (function(){
+          function findLayer(layers, name){
+            for (var i=0;i<layers.length;i++){
+              var l=layers[i];
+              if (l.name === name) return l;
+              if (l.typename === "LayerSet"){
+                var r = findLayer(l.layers, name);
+                if (r) return r;
+              }
+            }
+            return null;
+          }
+          var nl = findLayer(app.activeDocument.layers, ${JSON.stringify(token)});
+          if (!nl) { app.echoToOE("ERR2:NEW_NOT_FOUND"); app.echoToOE("done"); return; }
+
+          app.activeDocument.activeLayer = nl;
+          var nb = nl.bounds;
+          var nW = nb[2].value - nb[0].value;
+          var nH = nb[3].value - nb[1].value;
+          
+          if (nW > 0 && nH > 0) {
+              var sx = (${w} / nW) * 100;
+              var sy = (${h} / nH) * 100;
+              nl.resize(sx, sy, AnchorPosition.TOPLEFT);
+              var nb2 = nl.bounds;
+              nl.translate(${L} - nb2[0].value, ${T} - nb2[1].value);
+          }
+          nl.name = ${JSON.stringify(layerName)};
+          app.echoToOE("OK:DONE");
+          app.echoToOE("done");
+        })();
+      `);
+        return "SUCCESS";
+      }
+      window.replaceImageLayerExact = replaceImageLayerExact;
+      window.replaceSmartObject = replaceImageLayerExact; 
+    </script>
+
+    <script>
+      // 7. MAIN CONTROLLER
+      async function replaceLayersFromMap(replacements) {
+        const results = {};
+        for (const layerName in replacements) {
+          const value = replacements[layerName];
+          if (!value) {
+            results[layerName] = "SKIPPED_EMPTY";
+            continue;
+          }
+
+          if (typeof value === "string" && (value.startsWith("__IMG_B64__") || value.startsWith("http") || value.startsWith("data:"))) {
+            const imgData = value.startsWith("__IMG_B64__") ? value.slice("__IMG_B64__".length) : value;
+            try {
+              await window.replaceImageLayerExact(layerName, imgData);
+              results[layerName] = "IMAGE_REPLACED";
+            } catch (e) {
+              results[layerName] = "IMAGE_SKIPPED";
+            }
+          } 
+          else {
+            try {
+              await window.replaceTextLayer(layerName, String(value));
+              results[layerName] = "TEXT_REPLACED";
+            } catch (e) {
+              results[layerName] = "TEXT_SKIPPED";
+            }   
+          }
+        }
+        return results;
+      }
+      window.replaceLayersFromMap = replaceLayersFromMap;
+    </script>
+  </body>
+</html>
