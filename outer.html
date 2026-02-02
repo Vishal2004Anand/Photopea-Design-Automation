@@ -74,7 +74,7 @@
     </script>
 
     <script>
-      // 4. TEXT REPLACEMENT (WITH SMART REPOSITIONING)
+      // 4. TEXT REPLACEMENT (STRICT STYLE RESTORE)
       async function replaceTextLayer(layerName, newValue) {
         const LN = JSON.stringify(String(layerName));
         const TXT = JSON.stringify(String(newValue));
@@ -102,23 +102,30 @@
              if (!layer.textItem) { app.echoToOE("ERR:NOT_TEXT_LAYER"); return; }
 
              var ti = layer.textItem;
-             var savedStyle = ti.totalTextStyle;
 
-             // --- STEP 1: CAPTURE OLD POSITION ---
-             // We save exactly where the text *visually* starts (Left Edge)
+             // --- [FIX] MANUALLY SAVE EXACT PROPERTIES ---
+             // We save the specific Font Name (e.g., "Gotham-Bold"), Size, and Color.
+             var oldFont = ti.font;
+             var oldSize = ti.size;
+             var oldColor = ti.color;
+             var oldTracking = ti.tracking;
+
+             // Save Position
              var oldBounds = layer.bounds;
              var oldLeft = oldBounds[0].value; 
              var oldTop  = oldBounds[1].value;
 
              // --- STEP 2: UPDATE CONTENT ---
-             if(${TXT} != ti.contents || ${TXT} != '') {
+             if(${TXT} != ti.contents) {
                 ti.contents = ${TXT};
              }
 
-             // --- STEP 3: RESTORE STYLE ---
-             try {
-                if (savedStyle != null) ti.totalTextStyle = savedStyle;
-             } catch(e) { }
+             // --- [FIX] FORCE PROPERTIES BACK ONE BY ONE ---
+             // This guarantees the font won't reset to default.
+             try { ti.font = oldFont; } catch(e) {}
+             try { ti.size = oldSize; } catch(e) {}
+             try { ti.color = oldColor; } catch(e) {}
+             try { ti.tracking = oldTracking; } catch(e) {}
 
              // --- STEP 4: FORCE LEFT ALIGNMENT ---
              try { 
@@ -128,8 +135,7 @@
              }
 
              // --- STEP 5: SMART REPOSITIONING ---
-             // Now we check where the new text landed. 
-             // If it shifted away from the icon, we move it back.
+             // Check if text moved away from icon/start point
              var newBounds = layer.bounds;
              var newLeft = newBounds[0].value;
              var newTop = newBounds[1].value;
@@ -137,10 +143,9 @@
              var shiftX = oldLeft - newLeft;
              var shiftY = oldTop - newTop; 
 
-             // Only move if there is a real difference (> 1 pixel)
              if (Math.abs(shiftX) > 1 || Math.abs(shiftY) > 1) {
                  layer.translate(shiftX, shiftY);
-                 app.echoToOE("DEBUG: REPOSITIONED X=" + shiftX + " Y=" + shiftY);
+                 app.echoToOE("DEBUG: REPOSITIONED X=" + shiftX);
              }
 
              app.echoToOE("TEXT_OK");
